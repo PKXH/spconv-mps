@@ -107,6 +107,80 @@ class TestOpenMarchingCubes(unittest.TestCase):
         self.assertLess(max_rad_err, 6e-3, f"Sparse shell radius error: {max_rad_err}")
         self.assertIsNotNone(colors)
 
+    def test_dense_grid_with_subset_cube_idx(self) -> None:
+        dev = torch.device("cpu")
+        res = 24
+        radius = 0.32
+        vg = _dense_grid((res, res, res), dev)
+        sdf = vg.norm(dim=-1) - radius
+        n = res + 1
+        # Build cube_idx only for the x >= 0 hemisphere (cx >= res // 2)
+        cxs = torch.arange(res // 2, res, dtype=torch.long)
+        cys = torch.arange(0, res, dtype=torch.long)
+        czs = torch.arange(0, res, dtype=torch.long)
+        gx, gy, gz = torch.meshgrid(cxs, cys, czs, indexing="ij")
+        origins = torch.stack([gx, gy, gz], dim=-1).reshape(-1, 3)
+        corners = torch.tensor(
+            [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]],
+            dtype=torch.long,
+        )
+        c_ijk = origins.unsqueeze(1) + corners.unsqueeze(0)
+        cube_idx = c_ijk[:, :, 0] * (n * n) + c_ijk[:, :, 1] * n + c_ijk[:, :, 2]
+
+        ext = OpenMarchingCubesExtractor(device=dev)
+        verts, faces, _, _ = ext(vg, sdf, cube_idx, res)
+        self.assertGreater(verts.shape[0], 100)
+        self.assertGreater(faces.shape[0], 200)
+        # Every extracted vertex must lie in the x >= 0 hemisphere (within fp tolerance)
+        self.assertGreaterEqual(float(verts[:, 0].min().item()), -1e-5)
+        self.assertLess(float((verts.norm(dim=-1) - radius).abs().max().item()), 1e-2)
+
+    def test_sparse_grid_with_explicit_cube_idx_and_empty_cube_idx(self) -> None:
+        dev = torch.device("cpu")
+        res = 24
+        radius = 0.30
+        # Build active voxel cells via construct_voxel_grid_fast on the x >= 0 hemisphere only,
+        # while passing a superset of vertices that also covers x < 0.
+        xs = torch.arange(0, res, dtype=torch.int32)
+        gx, gy, gz = torch.meshgrid(xs, xs, xs, indexing="ij")
+        all_cells = torch.stack([gx, gy, gz], dim=-1).reshape(-1, 3)
+        centers = (all_cells.float() + 0.5) / float(res) - 0.5
+        shell_cells = all_cells[(centers.norm(dim=-1) - radius).abs() < 0.12]
+        verts_ijk, all_cubes = construct_voxel_grid_fast(shell_cells)
+        vg_sparse = verts_ijk.float() / float(res) - 0.5
+        sdf_sparse = vg_sparse.norm(dim=-1) - radius
+
+        # Keep only cubes whose origin has cx >= res // 2
+        keep_cubes = shell_cells[:, 0] >= (res // 2)
+        subset_cubes = all_cubes[keep_cubes]
+
+        ext = OpenMarchingCubesExtractor(device=dev)
+        verts, faces, _, _ = ext(vg_sparse, sdf_sparse, subset_cubes, res)
+        self.assertGreater(verts.shape[0], 100)
+        self.assertGreater(faces.shape[0], 200)
+        self.assertGreaterEqual(float(verts[:, 0].min().item()), -1e-5)
+        self.assertLess(float((verts.norm(dim=-1) - radius).abs().max().item()), 1e-2)
+
+        # Empty cube_idx must return empty mesh cleanly
+        ev, ef, _, _ = ext(vg_sparse, sdf_sparse, torch.empty((0, 8), dtype=torch.long), res)
+        self.assertEqual(ev.shape, (0, 3))
+        self.assertEqual(ef.shape, (0, 3))
+
+    def test_sparse_neg1_pos1_bounds_autodetect(self) -> None:
+        dev = torch.device("cpu")
+        res = 24
+        radius = 0.65
+        xs = torch.linspace(-1.0, 1.0, res + 1, device=dev)
+        gx, gy, gz = torch.meshgrid(xs, xs, xs, indexing="ij")
+        vg_dense = torch.stack([gx, gy, gz], dim=-1).reshape(-1, 3)
+        sdf_dense = vg_dense.norm(dim=-1) - radius
+        mask = sdf_dense.abs() < 0.25
+        ext = OpenMarchingCubesExtractor(device=dev)  # default sparse_bounds=None auto-detects [-1, 1]
+        verts, faces, _, _ = ext(vg_dense[mask], sdf_dense[mask], None, res)
+        self.assertGreater(verts.shape[0], 200)
+        self.assertGreater(faces.shape[0], 400)
+        self.assertLess(float((verts.norm(dim=-1) - radius).abs().max().item()), 2e-2)
+
     def test_empty_sdf_and_unsupported_modes(self) -> None:
         dev = torch.device("cpu")
         vg = _dense_grid((8, 8, 8), dev)

@@ -84,7 +84,8 @@ class OpenMarchingCubesExtractor:
             `(vertices, faces, l_dev, colors)`. If False (matching upstream NVIDIA FlexiCubes
             3-tuple callers), returns `(vertices, faces, l_dev)`.
         sparse_bounds: Canonical coordinate bounds `(lo, hi)` assumed when unpacking sparse
-            vertex grids whose coordinates lie in normalized space (default: `(-0.5, 0.5)`).
+            vertex grids whose coordinates lie in normalized space. When `None` (default),
+            automatically detects lattice index space `[0, res]`, `(-1.0, 1.0)`, or `(-0.5, 0.5)`.
         sparse_fill_value: SDF fill value for unoccupied cells when unpacking a sparse grid
             (default: `1.0`, i.e., outside for standard negative-inside SDFs).
     """
@@ -93,12 +94,16 @@ class OpenMarchingCubesExtractor:
         self,
         device: str | torch.device = "cpu",
         return_colors: bool = True,
-        sparse_bounds: tuple[float, float] = (-0.5, 0.5),
+        sparse_bounds: tuple[float, float] | None = None,
         sparse_fill_value: float = 1.0,
     ) -> None:
         self.device = torch.device(device)
         self.return_colors = bool(return_colors)
-        self.sparse_bounds = (float(sparse_bounds[0]), float(sparse_bounds[1]))
+        self.sparse_bounds = (
+            None
+            if sparse_bounds is None
+            else (float(sparse_bounds[0]), float(sparse_bounds[1]))
+        )
         self.sparse_fill_value = float(sparse_fill_value)
 
     def _unpack_volumes(
@@ -107,11 +112,13 @@ class OpenMarchingCubesExtractor:
         scalar_field: torch.Tensor,
         voxelgrid_colors: torch.Tensor | None,
         res_xyz: tuple[int, int, int],
+        cube_idx: torch.Tensor | None = None,
         grid_coords: torch.Tensor | None = None,
     ) -> tuple[np.ndarray, torch.Tensor, torch.Tensor | None, tuple[np.ndarray, np.ndarray] | None]:
         rx, ry, rz = res_xyz
         nx, ny, nz = rx + 1, ry + 1, rz + 1
         dense_count = nx * ny * nz
+        full_cube_count = rx * ry * rz
 
         sdf_flat = scalar_field.detach().float().cpu().reshape(-1)
         vg_flat = voxelgrid_vertices.detach().float().cpu().reshape(-1, 3)
@@ -130,23 +137,45 @@ class OpenMarchingCubesExtractor:
                 if c_flat is None
                 else c_flat.reshape(nx, ny, nz, -1).permute(3, 0, 1, 2).unsqueeze(0).contiguous()
             )
-            return sdf_np, vg_vol, c_vol, None
+            sparse_masks = None
+            # Honor subset cube_idx even when full dense vertices/SDF are passed
+            if cube_idx is not None and cube_idx.shape[0] < full_cube_count:
+                c_idx = cube_idx.detach().cpu().long().reshape(-1, 8)
+                c_ix = c_idx // (ny * nz)
+                c_iy = (c_idx // nz) % ny
+                c_iz = c_idx % nz
+                ox = c_ix.min(dim=1).values.clamp(0, rx - 1).numpy()
+                oy = c_iy.min(dim=1).values.clamp(0, ry - 1).numpy()
+                oz = c_iz.min(dim=1).values.clamp(0, rz - 1).numpy()
+                valid_cells = np.zeros((rx, ry, rz), dtype=bool)
+                valid_cells[ox, oy, oz] = True
+                vert_mask = np.zeros((nx, ny, nz), dtype=bool)
+                vert_mask[c_ix.reshape(-1).numpy(), c_iy.reshape(-1).numpy(), c_iz.reshape(-1).numpy()] = True
+                sparse_masks = (vert_mask, valid_cells)
+            return sdf_np, vg_vol, c_vol, sparse_masks
 
         # Sparse path: scatter active vertices onto dense (nx, ny, nz) lattice and build active mask
-        lo, hi = self.sparse_bounds
-        span = hi - lo
+        v_min = float(vg_flat.min().item()) if vg_flat.numel() > 0 else 0.0
+        v_max = float(vg_flat.max().item()) if vg_flat.numel() > 0 else 0.0
         is_index_space = False
+        if self.sparse_bounds is not None:
+            lo, hi = self.sparse_bounds
+        elif grid_coords is None and v_min >= -1.0 and v_max > 1.5:
+            is_index_space = True
+            lo, hi = 0.0, float(max(rx, ry, rz))
+        elif v_min < -0.55 or v_max > 0.55:
+            lo, hi = -1.0, 1.0
+        else:
+            lo, hi = -0.5, 0.5
+        span = hi - lo
+
         if grid_coords is not None:
             ijk = grid_coords.detach().cpu().long().reshape(-1, 3)
+        elif is_index_space:
+            ijk = torch.round(vg_flat).long()
         else:
-            v_min = float(vg_flat.min().item()) if vg_flat.numel() > 0 else 0.0
-            v_max = float(vg_flat.max().item()) if vg_flat.numel() > 0 else 0.0
-            if v_min >= -1.0 and v_max > 1.5:
-                is_index_space = True
-                ijk = torch.round(vg_flat).long()
-            else:
-                res_t = torch.tensor([rx, ry, rz], dtype=torch.float32)
-                ijk = torch.round(((vg_flat - lo) / span) * res_t).long()
+            res_t = torch.tensor([rx, ry, rz], dtype=torch.float32)
+            ijk = torch.round(((vg_flat - lo) / span) * res_t).long()
 
         ix = ijk[:, 0].clamp(0, rx)
         iy = ijk[:, 1].clamp(0, ry)
@@ -157,18 +186,29 @@ class OpenMarchingCubesExtractor:
 
         vert_mask = np.zeros((nx, ny, nz), dtype=bool)
         vert_mask[ix.numpy(), iy.numpy(), iz.numpy()] = True
-        # A Marching Cubes cell (i, j, k) is valid only when all 8 of its corners
-        # are present in the sparse active set (prevents spurious shells against fill values).
-        valid_cells = (
-            vert_mask[:-1, :-1, :-1]
-            & vert_mask[1:, :-1, :-1]
-            & vert_mask[:-1, 1:, :-1]
-            & vert_mask[1:, 1:, :-1]
-            & vert_mask[:-1, :-1, 1:]
-            & vert_mask[1:, :-1, 1:]
-            & vert_mask[:-1, 1:, 1:]
-            & vert_mask[1:, 1:, 1:]
-        )
+
+        if cube_idx is not None:
+            c_idx = cube_idx.detach().cpu().long().reshape(-1, 8)
+            ijk_clamped = torch.stack([ix, iy, iz], dim=1)
+            cube_ijk = ijk_clamped[c_idx]  # [M, 8, 3]
+            ox = cube_ijk[:, :, 0].min(dim=1).values.clamp(0, rx - 1).numpy()
+            oy = cube_ijk[:, :, 1].min(dim=1).values.clamp(0, ry - 1).numpy()
+            oz = cube_ijk[:, :, 2].min(dim=1).values.clamp(0, rz - 1).numpy()
+            valid_cells = np.zeros((rx, ry, rz), dtype=bool)
+            valid_cells[ox, oy, oz] = True
+        else:
+            # A Marching Cubes cell (i, j, k) is valid only when all 8 of its corners
+            # are present in the sparse active set (prevents spurious shells against fill values).
+            valid_cells = (
+                vert_mask[:-1, :-1, :-1]
+                & vert_mask[1:, :-1, :-1]
+                & vert_mask[:-1, 1:, :-1]
+                & vert_mask[1:, 1:, :-1]
+                & vert_mask[:-1, :-1, 1:]
+                & vert_mask[1:, :-1, 1:]
+                & vert_mask[:-1, 1:, 1:]
+                & vert_mask[1:, 1:, 1:]
+            )
 
         # Initialize unoccupied grid positions to canonical lattice coordinates so
         # trilinear interpolation near the sparse shell boundary stays well-behaved.
@@ -228,9 +268,6 @@ class OpenMarchingCubesExtractor:
 
         out_dev = voxelgrid_vertices.device
         rx, ry, rz = _normalize_resolution(resolution)
-        sdf_np, vg_vol, c_vol, sparse_masks = self._unpack_volumes(
-            voxelgrid_vertices, scalar_field, voxelgrid_colors, (rx, ry, rz), grid_coords=grid_coords
-        )
 
         def _empty_result() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             empty_v = torch.zeros((0, 3), dtype=torch.float32, device=out_dev)
@@ -244,6 +281,18 @@ class OpenMarchingCubesExtractor:
                 else torch.zeros((0, voxelgrid_colors.shape[-1]), dtype=torch.float32, device=out_dev)
             )
             return empty_v, empty_f, l_dev_empty, empty_c
+
+        if cube_idx is not None and cube_idx.numel() == 0:
+            return _empty_result()
+
+        sdf_np, vg_vol, c_vol, sparse_masks = self._unpack_volumes(
+            voxelgrid_vertices,
+            scalar_field,
+            voxelgrid_colors,
+            (rx, ry, rz),
+            cube_idx=cube_idx,
+            grid_coords=grid_coords,
+        )
 
         if sdf_np.size == 0 or not (float(sdf_np.min()) < level < float(sdf_np.max())):
             return _empty_result()

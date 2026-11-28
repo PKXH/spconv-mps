@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spconv-mps"
-version = "0.1.0"
+version = "0.1.1"
 description = "Pure-PyTorch / Apple Silicon (MPS) drop-in for spconv.pytorch + Open Marching Cubes (permissive inference-time FlexiCubes replacement)"
 readme = "README.md"
 license = { file = "LICENSE" }
