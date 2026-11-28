@@ -1,5 +1,8 @@
 # spconv-mps
 
+[![CI](https://github.com/PKXH/spconv-mps/actions/workflows/ci.yml/badge.svg)](https://github.com/PKXH/spconv-mps/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 **Pure-PyTorch / Apple Silicon (MPS) drop-in for `spconv.pytorch`, bundled with Open Marching Cubes — a permissive, inference-time replacement for NVIDIA FlexiCubes.**
 
 Built to run `Cupid3D` / `TRELLIS`-class sparse 3D neural networks natively on Apple Silicon (`mps`) and CPU without CUDA C++/PTX kernels or non-commercial FlexiCubes code at inference time.
