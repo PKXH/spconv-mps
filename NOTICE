@@ -1,0 +1,9 @@
+spconv-mps
+Copyright 2026 spconv-mps contributors
+
+This product includes original pure-PyTorch sparse 3D convolution modules
+compatible with the public spconv v2.x Python API, plus Open Marching Cubes
+(an inference-time FlexiCubes-compatible mesh extractor built on scikit-image's
+BSD-3-Clause Marching Cubes implementation).
+
+No NVIDIA FlexiCubes or CUDA spconv source code is included in this repository.

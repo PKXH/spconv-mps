@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spconv-mps"
+version = "0.1.0"
+description = "Pure-PyTorch / Apple Silicon (MPS) drop-in for spconv.pytorch + Open Marching Cubes (permissive inference-time FlexiCubes replacement)"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "pkxh" }]
+requires-python = ">=3.10"
+keywords = [
+    "spconv",
+    "apple-silicon",
+    "mps",
+    "pytorch",
+    "sparse-convolution",
+    "marching-cubes",
+    "flexicubes",
+    "trellis",
+    "cupid3d",
+    "3d-vision",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.1.0",
+    "numpy>=1.24.0",
+]
+
+[project.optional-dependencies]
+mesh = [
+    "scikit-image>=0.21.0",
+]
+all = [
+    "scikit-image>=0.21.0",
+]
+dev = [
+    "scikit-image>=0.21.0",
+    "pytest>=8.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/PKXH/spconv-mps"
+Repository = "https://github.com/PKXH/spconv-mps"
+Issues = "https://github.com/PKXH/spconv-mps/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["spconv*", "open_marching_cubes*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
